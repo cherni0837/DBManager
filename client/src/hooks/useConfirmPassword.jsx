@@ -1,0 +1,75 @@
+import { useCallback, useRef, useState } from 'react';
+import { Modal, Form, Input, message } from 'antd';
+import api from '../api/client';
+
+/**
+ * 변경 작업(추가/수정/삭제 등) 직전에 비밀번호를 다시 확인받아 1회용 확인 토큰을 발급받는 훅.
+ * @returns {{ confirm: () => Promise<string|null>, modal: JSX.Element }} confirm()은 사용자가
+ *   올바른 비밀번호를 입력하면 X-Confirm-Token 헤더에 쓸 토큰을, 취소/실패 시 null을 반환한다.
+ *   modal은 호출한 컴포넌트의 JSX 트리 어딘가에 렌더링해야 한다.
+ */
+export function useConfirmPassword() {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [form] = Form.useForm();
+  const resolverRef = useRef(null);
+
+  const resolve = (value) => {
+    const r = resolverRef.current;
+    resolverRef.current = null;
+    r?.(value);
+  };
+
+  const confirm = useCallback(() => {
+    // 이전 confirm() 호출이 아직 응답을 받지 못한 상태로 재호출되면, 그 Promise가 영원히
+    // pending으로 남는다. 새 요청을 시작하기 전에 이전 대기 중인 호출을 취소 처리한다.
+    if (resolverRef.current) resolve(null);
+    setOpen(true);
+    return new Promise((resolvePromise) => {
+      resolverRef.current = resolvePromise;
+    });
+  }, []);
+
+  const handleOk = async () => {
+    try {
+      const { password } = await form.validateFields();
+      setLoading(true);
+      const res = await api.post('/reauth', { password });
+      setOpen(false);
+      form.resetFields();
+      resolve(res.data.confirmToken);
+    } catch (err) {
+      if (err?.errorFields) return;
+      message.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCancel = () => {
+    setOpen(false);
+    form.resetFields();
+    resolve(null);
+  };
+
+  const modal = (
+    <Modal
+      title="비밀번호 재확인"
+      open={open}
+      onOk={handleOk}
+      onCancel={handleCancel}
+      confirmLoading={loading}
+      destroyOnClose
+      okText="확인"
+      cancelText="취소"
+    >
+      <Form form={form}>
+        <Form.Item name="password" rules={[{ required: true, message: '비밀번호를 입력하세요.' }]}>
+          <Input.Password autoFocus placeholder="비밀번호" onPressEnter={handleOk} />
+        </Form.Item>
+      </Form>
+    </Modal>
+  );
+
+  return { confirm, modal };
+}
