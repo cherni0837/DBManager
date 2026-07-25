@@ -5,3 +5,11 @@ build/
 *.log
 server/data/
 server/src/restart-trigger.json
+
+# 로컬 개발 도구 설정 (PC마다 다름)
+.claude/
+.agents/
+
+# OS 생성 파일
+Thumbs.db
+.DS_Store
