@@ -55,6 +55,39 @@ npm run dev
 
 브라우저에서 `http://localhost:5173`으로 접속한다.
 
+### 실행/종료 스크립트 (Windows)
+
+터미널을 열지 않고 탐색기에서 더블클릭으로 쓸 수 있다. 경로를 하드코딩하지 않으므로 프로젝트 폴더를 옮겨도 그대로 동작한다.
+
+| 파일 | 용도 |
+|---|---|
+| `scripts/start-dbmanager.bat` | 서버 시작 (창에 로그 표시). 이미 실행 중이면 중복 실행을 막고 안내만 한다 |
+| `scripts/stop-dbmanager.bat` | 서버 종료. 이 프로젝트 경로에서 실행 중인 node 프로세스만 골라 종료한다 |
+| `scripts/start-hidden.vbs` | 콘솔 창 없이 시작 (자동 실행 작업이 사용) |
+
+실행 로그는 `logs/dbmanager.log`에 쌓인다(형상 관리 제외).
+
+> 스크립트 인코딩 규칙: **한글은 `.ps1` 파일에만 두고 UTF-8 BOM으로 저장**하며, `.bat`과 `.vbs`는 ASCII 전용 래퍼로 유지한다.
+> `cmd.exe`는 배치 파일을 바이트 오프셋으로 읽어 나가기 때문에 주석에 한글(멀티바이트)이 있으면 파서가 어긋나 엉뚱한 명령을 실행하려 든다.
+> `wscript.exe`도 `.vbs`를 UTF-16이 아니면 ANSI로 읽는다.
+
+### 로그온 시 자동 실행
+
+작업 스케줄러에 `DBManager 자동 실행` 작업으로 등록되어 있다. 로그온 **20초 후** 창 없이 서버가 시작된다. 관리자 권한은 필요하지 않다.
+
+```powershell
+# 상태 확인
+Get-ScheduledTaskInfo -TaskName "DBManager 자동 실행"
+
+# 지금 즉시 실행 (로그온 기다리지 않고)
+Start-ScheduledTask -TaskName "DBManager 자동 실행"
+
+# 자동 실행 해제
+Unregister-ScheduledTask -TaskName "DBManager 자동 실행" -Confirm:$false
+```
+
+Windows 서비스가 아니라 **로그온 작업**으로 등록한 이유: 이 앱은 담당자가 브라우저로 접속해서 쓰는 도구라 로그온하지 않은 상태에서 떠 있을 이유가 없고, 서비스 방식은 관리자 권한이 필요하며 과거 이 프로젝트에서 래퍼 설정 파일 유실로 기동 불가한 유령 서비스가 남는 문제가 있었다.
+
 ## 보안 주의사항
 
 - **`.env`는 절대 커밋하지 않는다.** DB 마스터 계정 정보를 포함한다 (`.gitignore`에 등록되어 있음).

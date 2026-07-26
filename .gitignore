@@ -3,6 +3,7 @@ node_modules/
 dist/
 build/
 *.log
+logs/
 server/data/
 server/src/restart-trigger.json
 
