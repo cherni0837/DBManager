@@ -53,11 +53,23 @@ const KNOWN_ERROR_MESSAGES = {
  * 프론트가 401을 구분(로그인 화면 vs 재확인 모달)해야 해서 code로 별도 전달한다. */
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
+  const statusCode = err.statusCode || 500;
+  const codeSuffix = err.code ? ` (code: ${err.code})` : '';
+
   // mysql2는 실패한 쿼리의 완성 SQL(바인딩 값이 치환된 상태)을 err.sql에 그대로 담는다.
   // CREATE USER ... IDENTIFIED BY '평문비밀번호' 같은 문장이 실패하면 콘솔에 새 DB 계정
   // 비밀번호가 그대로 남으므로, err.sql은 로그에서 제외하고 스택/코드만 남긴다.
-  console.error(err.stack || err.message, err.code ? `(code: ${err.code})` : '');
-  const statusCode = err.statusCode || 500;
+  if (statusCode < 500) {
+    // 4xx는 로그인 만료·비밀번호 재확인 필요처럼 정상 운영 중 늘 발생하는 상태다. 스택을
+    // 남기면 401 한 번에 10줄이 쌓여, 진짜 크래시를 추적할 때 로그를 읽을 수 없게 된다
+    // (실제로 vite 크래시를 추적할 때 이 노이즈가 방해가 됐다). 한 줄 요약만 남긴다.
+    // 쿼리스트링은 조회 조건 값이 그대로 들어올 수 있어 경로만 남긴다.
+    const path = req.originalUrl.split('?')[0];
+    console.warn(`${statusCode} ${req.method} ${path} - ${err.message}${codeSuffix}`);
+  } else {
+    console.error(err.stack || err.message, codeSuffix.trim());
+  }
+
   const message = statusCode < 500 ? err.message : (KNOWN_ERROR_MESSAGES[err.code] || '서버 오류가 발생했습니다.');
   const body = { error: message };
   if (err.code === 'AUTH_REQUIRED' || err.code === 'CONFIRM_REQUIRED') body.code = err.code;
