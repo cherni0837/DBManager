@@ -61,11 +61,20 @@ npm run dev
 
 | 파일 | 용도 |
 |---|---|
-| `scripts/start-dbmanager.bat` | 서버 시작 (창에 로그 표시). 이미 실행 중이면 중복 실행을 막고 안내만 한다 |
+| `scripts/start-dbmanager.bat` | 서버 시작. **기본이 백그라운드**로, 포트가 열린 것을 확인한 뒤 프롬프트를 돌려준다 |
 | `scripts/stop-dbmanager.bat` | 서버 종료. 이 프로젝트 경로에서 실행 중인 node 프로세스만 골라 종료한다 |
 | `scripts/start-hidden.vbs` | 콘솔 창 없이 시작 (자동 실행 작업이 사용) |
 
-실행 로그는 `logs/dbmanager.log`에 쌓인다(형상 관리 제외).
+```powershell
+scripts\start-dbmanager.bat              # 백그라운드 (기본) — 터미널을 닫아도 계속 실행
+scripts\start-dbmanager.bat -Foreground  # 이 창에 물려서 실행 — 로그 실시간 표시, Ctrl+C 로 종료
+scripts\stop-dbmanager.bat               # 종료
+```
+
+이미 실행 중이면 중복 실행을 막고 안내만 한다(중복 실행 시 Vite는 5174로 포트를 옮기고 백엔드는 `EADDRINUSE`로 죽어 혼란스러운 상태가 되기 때문). 실행 로그는 `logs/dbmanager.log`에 쌓인다(형상 관리 제외).
+
+> 백그라운드 실행은 `Start-Process -WindowStyle Hidden`으로 띄운다. 이러면 새 프로세스가 자기만의 숨겨진 콘솔을 가져
+> 부모 터미널의 Ctrl+C·창 닫기 이벤트를 상속받지 않는다. `-NoNewWindow`는 부모 콘솔을 공유하므로 터미널을 닫으면 서버도 함께 죽는다.
 
 > 스크립트 인코딩 규칙: **한글은 `.ps1` 파일에만 두고 UTF-8 BOM으로 저장**하며, `.bat`과 `.vbs`는 ASCII 전용 래퍼로 유지한다.
 > `cmd.exe`는 배치 파일을 바이트 오프셋으로 읽어 나가기 때문에 주석에 한글(멀티바이트)이 있으면 파서가 어긋나 엉뚱한 명령을 실행하려 든다.
@@ -74,6 +83,8 @@ npm run dev
 ### 로그온 시 자동 실행
 
 작업 스케줄러에 `DBManager 자동 실행` 작업으로 등록되어 있다. 로그온 **20초 후** 창 없이 서버가 시작된다. 관리자 권한은 필요하지 않다.
+
+작업 상태는 실행 직후에도 `Running`이 아니라 `Ready`로 표시된다 — `start-hidden.vbs`가 서버를 띄운 뒤 기다리지 않고 바로 끝나기 때문이며, 서버는 완료된 작업의 자손 프로세스로 계속 실행된다. 정상 동작이므로 "작업이 안 떠 있다"고 오해하지 말 것.
 
 ```powershell
 # 상태 확인
