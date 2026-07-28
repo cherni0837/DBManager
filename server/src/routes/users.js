@@ -69,6 +69,17 @@ function splitPrivilegeList(raw) {
   return result;
 }
 
+// 이 서버는 구버전 인증 스키마라 `SHOW GRANTS` 결과에 **실제 비밀번호 해시**가 그대로
+// 들어온다(`IDENTIFIED BY PASSWORD '*27227B...'`). 화면·API 응답에 그대로 내보내면 해시가
+// 유출돼 오프라인 무제한 대입 공격의 대상이 되므로, 원본을 내려보내기 전에 반드시 가린다.
+// MariaDB 는 `IDENTIFIED VIA <plugin> USING '<해시>'` 형태도 쓰므로 함께 처리한다.
+export function maskCredentials(statement) {
+  return statement
+    .replace(/IDENTIFIED\s+BY\s+PASSWORD\s+'(?:[^'\\]|\\.)*'/gi, "IDENTIFIED BY PASSWORD '<hidden>'")
+    .replace(/IDENTIFIED\s+VIA\s+(\S+)\s+USING\s+'(?:[^'\\]|\\.)*'/gi, "IDENTIFIED VIA $1 USING '<hidden>'")
+    .replace(/IDENTIFIED\s+BY\s+'(?:[^'\\]|\\.)*'/gi, "IDENTIFIED BY '<hidden>'");
+}
+
 // "SHOW GRANTS FOR" 결과 문자열에서 db/table 단위 권한만 추출한다 (USAGE 전용 항목은 제외).
 function parseGrantStatements(rawGrants) {
   const parsed = [];
@@ -166,7 +177,8 @@ router.get('/users/:user/:host/grants', async (req, res, next) => {
       const [result] = await c.query('SHOW GRANTS FOR ?@?', [user, host]);
       return result.map((r) => Object.values(r)[0]);
     });
-    res.json({ raw: rawGrants, parsed: parseGrantStatements(rawGrants) });
+    // parsed 는 권한/대상만 담아 해시가 섞이지 않지만, raw 는 원문이라 반드시 마스킹한다.
+    res.json({ raw: rawGrants.map(maskCredentials), parsed: parseGrantStatements(rawGrants) });
   } catch (err) {
     next(err);
   }
@@ -213,6 +225,52 @@ router.put('/users/:user/:host/grants/apply', requireConfirm, async (req, res, n
       if (statements.length > 0) {
         await c.query(statements.join('; '), params);
       }
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DB 전체(`db.*`) 단위 권한을 부여/회수한다.
+//
+// 테이블 매트릭스(위 grants/apply)와 엔드포인트를 나눈 이유:
+//   (1) 새로 만든 DB 는 테이블이 0개라 매트릭스로는 아무 권한도 줄 수 없다. 정작 그때가
+//       "이 DB 를 통째로 쓰게 해줘야" 하는 시점이다.
+//   (2) 영향 범위가 다르다(테이블 하나 vs DB 전체). 같은 엔드포인트에서 table='*' 을
+//       허용하면 UI 를 거치지 않은 요청 하나로 범위가 넓어질 수 있어, 의도를 URL 로
+//       분리해 드러낸다.
+//
+// 전역(`*.*`) 권한은 여기서도 허용하지 않는다 — 서버 전체를 좌우하는 조작이라 이 도구의
+// 화면으로 다루지 않고 DBA 가 직접 처리하는 것이 맞다(bcatMaster 같은 전권 계정 참고).
+router.put('/users/:user/:host/grants/database', requireConfirm, async (req, res, next) => {
+  try {
+    const { conn, user, host } = req.params;
+    const { db, add, remove } = req.body || {};
+    if (!db || typeof db !== 'string' || db.trim() === '*') {
+      return res.status(400).json({ error: '유효한 데이터베이스를 지정해야 합니다.' });
+    }
+    const hasAdd = Array.isArray(add) && add.length > 0;
+    const hasRemove = Array.isArray(remove) && remove.length > 0;
+    if (!hasAdd && !hasRemove) {
+      return res.status(400).json({ error: '적용할 변경 사항이 없습니다.' });
+    }
+
+    await withDbConnection(conn, null, async (c) => {
+      const target = formatTarget(db, '*');
+      const statements = [];
+      const params = [];
+      // add/remove 는 서로 겹치지 않는 차집합이므로 실행 순서는 결과에 영향을 주지 않는다.
+      if (hasAdd) {
+        statements.push(`GRANT ${validatePrivileges(add).join(', ')} ON ${target} TO ?@?`);
+        params.push(user, host);
+      }
+      if (hasRemove) {
+        statements.push(`REVOKE ${validatePrivileges(remove).join(', ')} ON ${target} FROM ?@?`);
+        params.push(user, host);
+      }
+      await c.query(statements.join('; '), params);
     });
 
     res.json({ ok: true });

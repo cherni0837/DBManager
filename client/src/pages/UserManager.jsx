@@ -86,21 +86,76 @@ export default function UserManager() {
     };
   }, [selectedConn, grantDb]);
 
-  // db.* 또는 *.* 로 이미 부여된 권한 — 매트릭스는 이걸 각 테이블 행에 "체크+비활성화"로
-  // 표시만 하고, 개별 테이블 단위로 회수하지 않는다(회수하려면 db.*/전역 권한 자체를
-  // 위의 "현재 권한(원본)" 목록에서 다뤄야 한다).
-  const inheritedPrivileges = useMemo(() => {
-    if (!grantDb) return new Set();
+  // 권한 문자열 목록에서 매트릭스가 다루는 권한만 Set으로 뽑는다. ALL PRIVILEGES는 개별
+  // 권한의 합집합으로 펼쳐서, 화면에서 "다 체크된 상태"로 일관되게 보이게 한다.
+  const toPrivilegeSet = (grants) => {
     const set = new Set();
-    for (const g of parsedGrants) {
-      const isDbWildcard = g.db === grantDb && g.table === '*';
-      const isGlobal = g.db === '*' && g.table === '*';
-      if (!isDbWildcard && !isGlobal) continue;
+    for (const g of grants) {
       if (g.privileges.includes('ALL PRIVILEGES')) MATRIX_PRIVILEGES.forEach((p) => set.add(p));
       else g.privileges.forEach((p) => { if (MATRIX_PRIVILEGES.includes(p)) set.add(p); });
     }
     return set;
-  }, [grantDb, parsedGrants]);
+  };
+
+  // 전역(*.*) 권한 — 이 화면에서는 부여도 회수도 하지 않는다(서버 전체를 좌우하는 조작이라
+  // DBA가 직접 다뤄야 함). 아래 두 편집 영역에서 "이미 부여됨"으로 표시만 하고 잠근다.
+  const globalPrivileges = useMemo(
+    () => toPrivilegeSet(parsedGrants.filter((g) => g.db === '*' && g.table === '*')),
+    [parsedGrants],
+  );
+
+  // 선택한 DB 전체(db.*)에 현재 부여되어 있는 권한 — 서버에서 받은 "현재 상태" 스냅샷.
+  const dbLevelInitial = useMemo(
+    () => (grantDb ? toPrivilegeSet(parsedGrants.filter((g) => g.db === grantDb && g.table === '*')) : new Set()),
+    [grantDb, parsedGrants],
+  );
+
+  // 테이블 매트릭스에서 "더 넓은 범위로 이미 부여됨"으로 볼 권한 = 전역 + DB 전체.
+  // 매트릭스는 이걸 각 행에 "체크+비활성화"로 표시만 하고 개별 테이블 단위로 회수하지 않는다
+  // (db.* 는 위의 "DB 전체 권한"에서, *.* 는 DBA가 직접 다룬다).
+  const inheritedPrivileges = useMemo(
+    () => new Set([...globalPrivileges, ...dbLevelInitial]),
+    [globalPrivileges, dbLevelInitial],
+  );
+
+  // ── DB 전체(db.*) 권한 편집 상태 ──────────────────────────────────────────
+  // 매트릭스와 같은 구조: dbLevelInitial 이 "현재 상태", dbLevel 이 "편집 중인 다음 상태",
+  // 그 차이만 GRANT/REVOKE 로 보낸다.
+  const [dbLevel, setDbLevel] = useState(new Set());
+  useEffect(() => {
+    setDbLevel(new Set(dbLevelInitial));
+  }, [dbLevelInitial]);
+
+  const dbLevelChanges = useMemo(() => ({
+    add: [...dbLevel].filter((p) => !dbLevelInitial.has(p)),
+    remove: [...dbLevelInitial].filter((p) => !dbLevel.has(p)),
+  }), [dbLevel, dbLevelInitial]);
+  const hasDbLevelChanges = dbLevelChanges.add.length > 0 || dbLevelChanges.remove.length > 0;
+
+  const toggleDbLevel = (privilege) => {
+    setDbLevel((prev) => {
+      const next = new Set(prev);
+      if (next.has(privilege)) next.delete(privilege);
+      else next.add(privilege);
+      return next;
+    });
+  };
+
+  const applyDbLevel = async () => {
+    try {
+      const token = await confirm();
+      if (!token) return;
+      await api.put(
+        `/${selectedConn}/users/${encodeURIComponent(selectedUser.user)}/${encodeURIComponent(selectedUser.host)}/grants/database`,
+        { db: grantDb, ...dbLevelChanges },
+        { headers: { 'X-Confirm-Token': token } },
+      );
+      message.success(`${grantDb} 전체 권한을 적용했습니다.`);
+      loadGrants();
+    } catch (err) {
+      message.error(err.message);
+    }
+  };
 
   useEffect(() => {
     if (!grantDb || grantTables.length === 0) {
@@ -306,7 +361,7 @@ export default function UserManager() {
                   style={{ marginBottom: 24, marginTop: 8 }}
                   renderItem={(g) => <List.Item>{g}</List.Item>}
                 />
-                <Divider>테이블별 권한 관리</Divider>
+                <Divider>권한 관리</Divider>
                 <Select
                   style={{ width: 240, marginBottom: 12 }}
                   placeholder="데이터베이스 선택"
@@ -316,6 +371,45 @@ export default function UserManager() {
                 />
                 {grantDb && (
                   <>
+                    {/* DB 전체 권한을 테이블 매트릭스보다 먼저, 그리고 매트릭스와 무관하게
+                        보여준다. 새로 만든 DB 는 테이블이 0개라 매트릭스가 비는데, 정작 그때가
+                        "이 DB 를 통째로 쓰게 해줘야" 하는 시점이기 때문이다. */}
+                    <div style={{ marginBottom: 16 }}>
+                      <Typography.Text strong>{`${grantDb} 전체 권한 (${grantDb}.*)`}</Typography.Text>
+                      <div style={{ marginTop: 8 }}>
+                        <Space wrap size={[16, 8]}>
+                          {MATRIX_PRIVILEGES.map((p) => {
+                            const global = globalPrivileges.has(p);
+                            const checkbox = (
+                              <Checkbox
+                                checked={global || dbLevel.has(p)}
+                                disabled={global}
+                                onChange={() => toggleDbLevel(p)}
+                              >
+                                {p}
+                              </Checkbox>
+                            );
+                            return global ? (
+                              <Tooltip key={p} title="전역(*.*) 권한으로 이미 부여됨">{checkbox}</Tooltip>
+                            ) : (
+                              <span key={p}>{checkbox}</span>
+                            );
+                          })}
+                        </Space>
+                      </div>
+                      <Space style={{ marginTop: 12 }}>
+                        <Button type="primary" disabled={!hasDbLevelChanges} onClick={applyDbLevel}>
+                          적용
+                        </Button>
+                        <Button disabled={!hasDbLevelChanges} onClick={() => setDbLevel(new Set(dbLevelInitial))}>
+                          취소
+                        </Button>
+                      </Space>
+                      <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+                        여기서 준 권한은 이 데이터베이스의 <strong>모든 테이블</strong>에 적용되며, 앞으로 새로 만들어질 테이블에도 자동으로 적용됩니다. 아래 테이블별 권한보다 넓은 범위입니다.
+                      </Typography.Paragraph>
+                    </div>
+                    <Divider>테이블별 권한</Divider>
                     <Table
                       rowKey="name"
                       size="small"
@@ -357,7 +451,7 @@ export default function UserManager() {
                       </Button>
                     </Space>
                     <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-                      회색으로 체크되어 비활성화된 칸은 DB 전체(db.*) 또는 전역(*.*) 권한으로 이미 부여되어 있는 항목입니다. 개별 테이블에서 해제할 수 없으며, 위 "현재 권한(원본)" 목록에서 직접 관리하세요.
+                      회색으로 체크되어 비활성화된 칸은 더 넓은 범위로 이미 부여된 항목이라 개별 테이블에서 해제할 수 없습니다. DB 전체 권한이라면 위의 "{grantDb} 전체 권한"에서 해제하고, 전역(*.*) 권한이라면 서버 전체에 영향을 주는 설정이라 이 화면에서 다루지 않습니다.
                     </Typography.Paragraph>
                   </>
                 )}
