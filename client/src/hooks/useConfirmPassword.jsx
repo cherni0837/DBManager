@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { Modal, Form, Input, message } from 'antd';
+import { Modal, Form, Input, message, Typography } from 'antd';
 import api from '../api/client';
 
 /**
@@ -63,9 +63,15 @@ export function useConfirmPassword() {
       okText="확인"
       cancelText="취소"
     >
+      {/* 어떤 비밀번호인지 명시한다. 특히 "계정 생성" 화면은 새 DB 계정의 비밀번호 입력칸과
+          이 모달이 동시에 떠 있는 유일한 곳이라, 안내가 없으면 새 계정 비밀번호를 여기에
+          넣고 "비밀번호가 올바르지 않습니다"를 보게 된다(실사용 중 발생). */}
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+        DB 계정의 비밀번호가 아니라 <strong>DBManager 로그인 비밀번호</strong>입니다.
+      </Typography.Paragraph>
       <Form form={form}>
         <Form.Item name="password" rules={[{ required: true, message: '비밀번호를 입력하세요.' }]}>
-          <Input.Password autoFocus placeholder="비밀번호" onPressEnter={handleOk} />
+          <Input.Password autoFocus placeholder="DBManager 로그인 비밀번호" onPressEnter={handleOk} />
         </Form.Item>
       </Form>
     </Modal>
